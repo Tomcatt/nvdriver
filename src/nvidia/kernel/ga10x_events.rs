@@ -2185,20 +2185,24 @@ fn set_vblank_intr_locked(
         }
         let armed = e.armed.load(Ordering::Acquire);
         let leaf_masked = e.disp_leaf_masked_checked(v, armed, &rd32)?;
+        let head_was_disabled = (cur & PDISP_HEAD_TIMING_VBLANK_BIT) == 0;
+        let was_storm_masked = armed && e.disp_storm_masked.load(Ordering::Acquire);
         // Clear stale VBLANK status in W1C `NV_PDISP_FE_EVT_STAT_HEAD_TIMING(head)` (`0x611800 + 4*head`,
-        // matching `kheadWriteVblankIntrEnable_KERNEL_{v04_00,v05_02}` -> `kheadResetPendingLastData_v03_00`).
-        if wr32(
-            PDISP_HEAD_TIMING_EVT_STAT_BASE + 4 * head,
-            PDISP_HEAD_TIMING_VBLANK_BIT,
-        ) != 0
+        // matching `kheadWriteVblankIntrEnable_KERNEL_{v04_00,v05_02}` -> `kheadResetPendingLastData_v03_00`), only
+        // when the head's interrupt goes off -> on: 620.85.02 `kheadUpdateVblankIntrState_IMPL` writes the enable only
+        // on that change, and re-arming an enabled head would drop an edge the IRQ path has not serviced yet (and
+        // `vblank_count` with it). A storm-masked leaf is still cleared before it is unmasked.
+        if (head_was_disabled || was_storm_masked)
+            && wr32(
+                PDISP_HEAD_TIMING_EVT_STAT_BASE + 4 * head,
+                PDISP_HEAD_TIMING_VBLANK_BIT,
+            ) != 0
         {
             return None;
         }
         if wr32(en_reg, cur | PDISP_HEAD_TIMING_VBLANK_BIT) != 0 {
             return None;
         }
-        let head_was_disabled = (cur & PDISP_HEAD_TIMING_VBLANK_BIT) == 0;
-        let was_storm_masked = armed && e.disp_storm_masked.load(Ordering::Acquire);
         if e.finish_vblank_enable(
             v,
             armed,
@@ -4447,7 +4451,7 @@ mod tests {
         );
 
         // Armed with leaf already enabled, not storm-masked, and head already enabled:
-        // preserves unhandled_disp and does not retrigger.
+        // preserves unhandled_disp, does not retrigger, and leaves a pending VBLANK for the IRQ path.
         let writes3: RefCell<std::vec::Vec<(u32, u32)>> = RefCell::new(std::vec::Vec::new());
         let cur3 = set_vblank_intr_locked(
             e,
@@ -4471,10 +4475,7 @@ mod tests {
         assert_eq!(e.unhandled_disp.load(Ordering::Relaxed), 4);
         assert_eq!(
             writes3.borrow().as_slice(),
-            &[
-                (evt_stat_reg, PDISP_HEAD_TIMING_VBLANK_BIT),
-                (en_reg, PDISP_HEAD_TIMING_VBLANK_BIT),
-            ]
+            &[(en_reg, PDISP_HEAD_TIMING_VBLANK_BIT)]
         );
 
         // Armed with leaf_en == u32::MAX: read fault returns None with zero writes.

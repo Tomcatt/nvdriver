@@ -30180,7 +30180,7 @@ mod tests {
                     let got = control_through_pre(&mut node, (client, owner), disp, GET_VBLANK_COUNTER, &mut p, &mut []);
                     (got, rd(&p, 12))
                 };
-                let vblank = |head| ga10x::get(gpu).unwrap().ev.count_vblank_for_test(head);
+                let vblank = |head| ga10x::get(gpu).unwrap().events().count_vblank_for_test(head);
                 vblank(2);
                 vblank(2);
                 vblank(3);
