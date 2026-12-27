@@ -11,6 +11,7 @@ use crate::gpu::chip_arch::ArchFamily;
 pub const NV_OK: u32 = 0x0000;
 pub const NV_ERR_INVALID_ARGUMENT: u32 = 0x001f;
 pub const NV_ERR_INVALID_CLASS: u32 = 0x0021;
+pub const NV_ERR_INVALID_PARAM_STRUCT: u32 = 0x003a;
 pub const NV_ERR_INVALID_STATE: u32 = 0x0040;
 pub const NV_ERR_INVALID_OPERATION: u32 = 0x0053;
 pub const NV_ERR_NOT_SUPPORTED: u32 = 0x0056;
@@ -3297,11 +3298,16 @@ impl DisplayEngineState {
                 Some(NV_OK)
             }
             ctrl::NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER => {
+                // A short block is `INVALID_PARAM_STRUCT`, as on the GSP-RM route; a head the display lacks is
+                // `INVALID_ARGUMENT` (`KDISP_GET_HEAD` finds no head).
                 if params.len() < core::mem::size_of::<Nv0073GetVblankCounterParams>() {
-                    return Some(NV_ERR_INVALID_ARGUMENT);
+                    return Some(NV_ERR_INVALID_PARAM_STRUCT);
                 }
                 // One count per head here, so `lowLatencyHint` (+8) selects nothing.
                 let head = rd_u32(params, 4);
+                if head >= self.num_heads {
+                    return Some(NV_ERR_INVALID_ARGUMENT);
+                }
                 match irqs.vblank_counter(head) {
                     Ok(cnt) => {
                         wr_u32(params, 12, cnt); // verticalBlankCounter
@@ -4114,8 +4120,13 @@ mod tests {
         irqs.increment_vblank(2).unwrap();
         let (_, p) = counter(&mut irqs, 2, 16);
         assert_eq!(u32::from_le_bytes([p[12], p[13], p[14], p[15]]), 2);
+        // head 4 is past this 4-head display although the IRQ registry has a slot for it
+        assert_eq!(counter(&mut irqs, 4, 16).0, Some(NV_ERR_INVALID_ARGUMENT));
         assert_eq!(counter(&mut irqs, 8, 16).0, Some(NV_ERR_INVALID_ARGUMENT));
-        assert_eq!(counter(&mut irqs, 1, 12).0, Some(NV_ERR_INVALID_ARGUMENT));
+        assert_eq!(
+            counter(&mut irqs, 1, 12).0,
+            Some(NV_ERR_INVALID_PARAM_STRUCT)
+        );
 
         let mut s = [0xa5u8; 20];
         s[4..8].copy_from_slice(&0u32.to_le_bytes());
